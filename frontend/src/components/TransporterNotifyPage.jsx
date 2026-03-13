@@ -13,15 +13,28 @@ const navItems = [
     "Analyze Now",
 ];
 
-const toNumber = (value) => {
-    const parsed = Number.parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : 0;
-};
+// const toNumber = (value) => {
+//     const parsed = Number.parseFloat(value);
+//     return Number.isFinite(parsed) ? parsed : 0;
+// };
 
-const formatCompactNumber = (value) => {
-    const numeric = toNumber(value);
-    return numeric ? numeric.toLocaleString("en-IN") : "0";
-};
+// const formatCompactNumber = (value) => {
+//     const numeric = toNumber(value);
+//     return numeric ? numeric.toLocaleString("en-IN") : "0";
+// };
+
+// const formatCountdown = (remainingMs) => {
+//     if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+//         return "Deadline reached";
+//     }
+
+//     const totalMinutes = Math.floor(remainingMs / 60000);
+//     const days = Math.floor(totalMinutes / (60 * 24));
+//     const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+//     const minutes = totalMinutes % 60;
+
+//     return `${days}d ${String(hours).padStart(2, "0")}h ${String(minutes).padStart(2, "0")}m left`;
+// };
 
 export default function TransporterNotifyPage() {
     const [transporters, setTransporters] = useState([]);
@@ -34,6 +47,9 @@ export default function TransporterNotifyPage() {
         "Type at least 2 characters to search transporters from DB.",
     );
     const [apiLoading, setApiLoading] = useState(false);
+    const [deadlineText, setDeadlineText] = useState("Deadline unavailable");
+    const [deadlineAt, setDeadlineAt] = useState(null);
+    const [finalReminding, setFinalReminding] = useState(false);
     const debounceTimer = useRef(null);
 
     const fetchTransporters = useCallback(async (query = "") => {
@@ -65,7 +81,28 @@ export default function TransporterNotifyPage() {
         }
         debounceTimer.current = setTimeout(() => fetchTransporters(value), 400);
     };
+    const toNumber = (value) => {
+        const parsed = Number.parseFloat(value);
+        return Number.isFinite(parsed) ? parsed : 0;
+    };
 
+    const formatCompactNumber = (value) => {
+        const numeric = toNumber(value);
+        return numeric ? numeric.toLocaleString("en-IN") : "0";
+    };
+
+    const formatCountdown = (remainingMs) => {
+        if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+            return "Deadline reached";
+        }
+
+        const totalMinutes = Math.floor(remainingMs / 60000);
+        const days = Math.floor(totalMinutes / (60 * 24));
+        const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+        const minutes = totalMinutes % 60;
+
+        return `${days}d ${String(hours).padStart(2, "0")}h ${String(minutes).padStart(2, "0")}m left`;
+    };
     useEffect(() => {
         const visibleIds = new Set(
             transporters.map(
@@ -74,6 +111,48 @@ export default function TransporterNotifyPage() {
         );
         setCheckedIds((prev) => prev.filter((id) => visibleIds.has(id)));
     }, [transporters]);
+
+    useEffect(() => {
+        const fetchDeadline = async () => {
+            try {
+                const { data } = await api.get("/admin/ratecard-deadline");
+                const deadline = data?.deadline || "";
+                const parsedDeadlineAt = data?.deadlineAt
+                    ? new Date(data.deadlineAt)
+                    : null;
+
+                setDeadlineAt(
+                    parsedDeadlineAt &&
+                        !Number.isNaN(parsedDeadlineAt.getTime())
+                        ? parsedDeadlineAt
+                        : null,
+                );
+                // setDeadlineText(
+                //     deadline
+                //         ? `Final Reminder (${formatCountdown(parsedDeadlineAt ? parsedDeadlineAt.getTime() - Date.now() : NaN)})`
+                //         : "Final Reminder (Deadline unavailable)",
+                // );
+            } catch {
+                setDeadlineAt(null);
+                setDeadlineText("Final Reminder (Deadline unavailable)");
+            }
+        };
+
+        fetchDeadline();
+    }, []);
+
+    useEffect(() => {
+        if (!deadlineAt) {
+            return;
+        }
+
+        const timer = setInterval(() => {
+            const remaining = deadlineAt.getTime() - Date.now();
+            setDeadlineText(`Final Reminder (${formatCountdown(remaining)})`);
+        }, 1000);
+
+        return () => clearInterval(timer);
+    }, [deadlineAt]);
 
     const shortlistRows = useMemo(() => {
         const seenIds = new Set();
@@ -250,6 +329,43 @@ export default function TransporterNotifyPage() {
         fetchTransporters(search);
     };
 
+    const handleFinalReminder = async () => {
+        if (!selectedIds.length) {
+            setStatusText(
+                "Select at least one transporter to send final reminder calls.",
+            );
+            return;
+        }
+
+        setFinalReminding(true);
+        setStatusText(
+            "Sending final reminder calls using last answered POC and selected language...",
+        );
+
+        const reminderResults = await Promise.allSettled(
+            selectedIds.map((transporterId) =>
+                api.post(
+                    `/admin/transporters/${transporterId}/start-call`,
+                    {},
+                    { params: { stage: "last_day_reminder" } },
+                ),
+            ),
+        );
+
+        const successCount = reminderResults.filter(
+            (result) =>
+                result.status === "fulfilled" && result.value?.data?.sid,
+        ).length;
+        const skippedOrFailed = reminderResults.length - successCount;
+
+        setFinalReminding(false);
+        setStatusText(
+            skippedOrFailed
+                ? `Final reminder sent for ${successCount} transporter${successCount === 1 ? "" : "s"}; ${skippedOrFailed} skipped/failed (not interested, already submitted, or missing contact).`
+                : `Final reminder sent for ${successCount} transporter${successCount === 1 ? "" : "s"}.`,
+        );
+    };
+
     return (
         <div className="procurement-shell">
             <aside className="procurement-sidebar">
@@ -292,6 +408,19 @@ export default function TransporterNotifyPage() {
                             </div>
                         </div>
                         <div className="procurement-toolbar-icons">
+                            <button
+                                type="button"
+                                className="deadline-reminder-btn header-countdown-btn"
+                                onClick={handleFinalReminder}
+                                disabled={
+                                    finalReminding || selectedIds.length === 0
+                                }
+                                title="Call selected transporters with final reminder"
+                            >
+                                {finalReminding
+                                    ? "Sending Final Reminder..."
+                                    : deadlineText}
+                            </button>
                             <button type="button" className="toolbar-icon">
                                 o
                             </button>

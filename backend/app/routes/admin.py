@@ -1,7 +1,9 @@
+from datetime import datetime
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
+from app.config import settings
 from app.models.transporter import TransporterCreate
 from app.services.workflow_service import (
     create_transporter,
@@ -38,6 +40,26 @@ def _normalize_call_stage(stage: str | None) -> str:
 
 class ManualWhatsappPayload(BaseModel):
     body: str
+
+
+@router.get("/ratecard-deadline")
+def get_ratecard_deadline():
+    raw_deadline = (settings.ratecard_deadline or "").strip()
+    if not raw_deadline:
+        return {"deadline": None, "deadlineAt": None, "isPastDue": False}
+
+    try:
+        # Treat date-only deadlines as end-of-day for countdown UX.
+        deadline_at = datetime.fromisoformat(f"{raw_deadline}T23:59:59")
+        remaining_seconds = int((deadline_at - datetime.now()).total_seconds())
+        return {
+            "deadline": raw_deadline,
+            "deadlineAt": deadline_at.isoformat(),
+            "remainingSeconds": max(remaining_seconds, 0),
+            "isPastDue": remaining_seconds <= 0,
+        }
+    except ValueError:
+        return {"deadline": raw_deadline, "deadlineAt": None, "isPastDue": False}
 
 
 @router.get("/report/excel")

@@ -197,7 +197,7 @@ td {
     display: flex;
     justify-content: space-between;
     gap: 20px;
-    align-items: flex-start;
+    align-items: center;
     margin-bottom: 14px;
 }
 
@@ -235,6 +235,7 @@ td {
 .procurement-toolbar-icons {
     display: flex;
     gap: 10px;
+    align-items: center;
 }
 
 .toolbar-icon,
@@ -259,6 +260,67 @@ td {
     gap: 12px;
     align-items: center;
     margin-bottom: 20px;
+}
+
+.deadline-toolbar {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: -4px;
+    margin-bottom: 8px;
+}
+
+.deadline-reminder-wrap {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    width: 100%;
+}
+
+.deadline-call-now-btn {
+    min-height: 38px;
+    padding: 8px 16px;
+    border-radius: 8px;
+    border: 1px solid #5e9ed3;
+    background: #e9f4ff;
+    color: #1f5f99;
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.deadline-call-now-btn:hover {
+    background: #dceeff;
+}
+
+.deadline-call-now-btn:disabled {
+    background: #f0f0f0;
+    color: #8a8f9d;
+    border-color: #d5d8df;
+}
+
+.deadline-reminder-btn {
+    min-height: 38px;
+    padding: 8px 16px;
+    border-radius: 8px;
+    border: 1px solid #d8b575;
+    background: #fff5dc;
+    color: #8f5a00;
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.header-countdown-btn {
+    min-width: 420px;
+    text-align: left;
+}
+
+.deadline-reminder-btn:hover {
+    background: #fdebc2;
+}
+
+.deadline-reminder-btn:disabled {
+    background: #f0f0f0;
+    color: #8a8f9d;
+    border-color: #d5d8df;
 }
 
 .toolbar-input,
@@ -630,6 +692,26 @@ td {
     .shortlist-filters {
         grid-template-columns: 1fr 1fr;
     }
+
+    .header-countdown-btn {
+        min-width: 280px;
+    }
+
+    .deadline-toolbar {
+        justify-content: stretch;
+    }
+
+    .deadline-reminder-wrap {
+        justify-content: stretch;
+    }
+
+    .deadline-reminder-btn {
+        width: 100%;
+    }
+
+    .deadline-call-now-btn {
+        width: 100%;
+    }
 }
 
 @media (max-width: 760px) {
@@ -648,6 +730,15 @@ td {
     .procurement-toolbar,
     .shortlist-filters {
         grid-template-columns: 1fr;
+    }
+
+    .procurement-toolbar-icons {
+        width: 100%;
+    }
+
+    .header-countdown-btn {
+        min-width: 0;
+        flex: 1;
     }
 
     .shortlist-card {

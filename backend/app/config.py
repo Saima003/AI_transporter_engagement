@@ -1,7 +1,10 @@
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 
-load_dotenv()
+_BACKEND_ROOT = Path(__file__).resolve().parents[1]
+_DOTENV_PATH = _BACKEND_ROOT / ".env.example"
+load_dotenv(dotenv_path=_DOTENV_PATH, override=True)
 
 
 class Settings:
