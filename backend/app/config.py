@@ -16,6 +16,7 @@ class Settings:
     twilio_auth_token = os.getenv("TWILIO_AUTH_TOKEN", "")
     twilio_voice_number = os.getenv("TWILIO_VOICE_NUMBER", "")
     twilio_whatsapp_number = os.getenv("TWILIO_WHATSAPP_NUMBER", "whatsapp:+14155238886")
+    customer_success_number = os.getenv("CUSTOMER_SUCCESS_NUMBER", "")
     ratecard_deadline = os.getenv("RATECARD_DEADLINE", "2026-03-20")
     excel_template_path = os.getenv("EXCEL_TEMPLATE_PATH", "")
     excel_output_path = os.getenv("EXCEL_OUTPUT_PATH", "")

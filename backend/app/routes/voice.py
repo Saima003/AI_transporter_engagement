@@ -12,10 +12,28 @@ from app.services.workflow_service import (
     set_language,
     handle_interest_yes,
     handle_interest_no,
+    mark_call_answered,
     mark_call_no_answer,
 )
 
 router = APIRouter(prefix="/voice", tags=["voice"])
+
+
+def _normalize_dial_number(number: str | None):
+    if not number:
+        return ""
+
+    cleaned = "".join(ch for ch in str(number).strip() if ch.isdigit() or ch == "+")
+    if not cleaned:
+        return ""
+    if cleaned.startswith("+"):
+        return cleaned
+
+    default_cc = str(settings.default_country_code or "").strip()
+    if default_cc.startswith("+"):
+        return f"{default_cc}{cleaned}"
+
+    return f"+{cleaned}"
 
 
 def response_with_gather(action_url: str, prompt: str) -> VoiceResponse:
@@ -25,6 +43,46 @@ def response_with_gather(action_url: str, prompt: str) -> VoiceResponse:
     vr.append(gather)
     vr.redirect(action_url, method="POST")
     return vr
+
+
+def transfer_to_customer_success(
+    transporter: dict | None,
+    transporter_id: str,
+    language_value: str,
+    stage: str,
+    source_step: str,
+    from_number: str | None,
+    to_number: str | None,
+):
+    vr = VoiceResponse()
+    support_number = _normalize_dial_number(
+        settings.customer_success_number or settings.twilio_voice_number,
+    )
+
+    if support_number:
+        vr.say(get_text(language_value, "transferToSupport"), voice="alice")
+        vr.dial(support_number)
+    else:
+        vr.say(get_text(language_value, "supportUnavailable"), voice="alice")
+
+    vr.hangup()
+
+    if transporter:
+        mark_call_answered(transporter_id)
+        log_interaction(transporter, {
+            "channel": "call",
+            "eventType": "customer_success_transfer",
+            "from": from_number,
+            "to": support_number,
+            "digits": "0",
+            "meta": {
+                "stage": stage,
+                "sourceStep": source_step,
+                "supportNumber": support_number,
+            },
+        })
+
+    return Response(content=str(vr), media_type="text/xml")
 
 @router.api_route("/start", methods=["GET", "POST"])
 def voice_start(
@@ -81,7 +139,7 @@ def voice_start(
             "/voice/language",
             {"transporterId": transporterId, "pocIndex": pocIndex, "stage": stage},
         ),
-        "Welcome to the LoRRI procurement call. For Hindi press 1. For English press 2.",
+        "Welcome to the LoRRI procurement call. For Hindi press 1. For English press 2. To connect with customer success, press 0.",
     )
 
     return Response(content=str(vr), media_type="text/xml")
@@ -97,6 +155,18 @@ def language(
 ):
     if not transporterId:
         transporterId = "demo_transporter"
+
+    if Digits == "0":
+        transporter = get_transporter(transporterId)
+        return transfer_to_customer_success(
+            transporter=transporter,
+            transporter_id=transporterId,
+            language_value="en",
+            stage=stage,
+            source_step="language",
+            from_number=From,
+            to_number=settings.twilio_voice_number,
+        )
 
     language_value = "hi" if Digits == "1" else "en"
     set_language(transporterId, language_value, From)
@@ -124,6 +194,17 @@ def interest(
     language_value = (transporter or {}).get("preferredLanguage") or (transporter or {}).get("language") or "en"
 
     vr = VoiceResponse()
+
+    if Digits == "0":
+        return transfer_to_customer_success(
+            transporter=transporter,
+            transporter_id=transporterId,
+            language_value=language_value,
+            stage=stage,
+            source_step="interest",
+            from_number=From,
+            to_number=settings.twilio_voice_number,
+        )
 
     if Digits == "1":
         handle_interest_yes(transporterId, From)
@@ -167,9 +248,20 @@ def no_reason(
     transporter = get_transporter(transporterId)
     language_value = (transporter or {}).get("preferredLanguage") or (transporter or {}).get("language") or "en"
 
-    handle_interest_no(transporterId, Digits, From)
-
     vr = VoiceResponse()
+
+    if Digits == "0":
+        return transfer_to_customer_success(
+            transporter=transporter,
+            transporter_id=transporterId,
+            language_value=language_value,
+            stage=stage,
+            source_step="no_reason",
+            from_number=From,
+            to_number=settings.twilio_voice_number,
+        )
+
+    handle_interest_no(transporterId, Digits, From)
 
     if Digits == "5":
         vr.say(get_text(language_value, "otherReasonWhatsapp"), voice="alice")
@@ -207,7 +299,12 @@ def status_callback(
             "meta": {"stage": stage, "callDuration": CallDuration},
         })
 
-    if CallStatus in {"no-answer", "busy", "failed"}:
+    call_duration_seconds = int(CallDuration) if (CallDuration or "").isdigit() else 0
+    is_unanswered_completion = CallStatus == "completed" and call_duration_seconds == 0
+
+    if CallStatus in {"no-answer", "busy", "failed"} or is_unanswered_completion:
         mark_call_no_answer(transporterId)
+    elif CallStatus == "answered" or (CallStatus == "completed" and call_duration_seconds > 0):
+        mark_call_answered(transporterId)
 
     return Response(status_code=200)

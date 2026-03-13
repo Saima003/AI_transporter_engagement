@@ -5,6 +5,7 @@ from app.db import connect_db
 from app.routes.admin import router as admin_router
 from app.routes.voice import router as voice_router
 from app.routes.whatsapp import router as whatsapp_router
+from app.services.retry_scheduler import start_retry_scheduler, stop_retry_scheduler
 
 app = FastAPI(title="RFQ Engagement Agent", version="1.0.0")
 
@@ -20,6 +21,12 @@ app.add_middleware(
 @app.on_event("startup")
 def startup_event():
     connect_db()
+    start_retry_scheduler()
+
+
+@app.on_event("shutdown")
+def shutdown_event():
+    stop_retry_scheduler()
 
 
 @app.get("/")

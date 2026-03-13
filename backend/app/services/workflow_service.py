@@ -23,6 +23,26 @@ def _add_minutes(minutes: int):
     return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
 
 
+def _safe_int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_iso_datetime(value: str | None):
+    if not value:
+        return None
+    try:
+        normalized = str(value).replace("Z", "+00:00")
+        parsed = datetime.fromisoformat(normalized)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
 def _collection():
     return get_db()["Transporter"]
 
@@ -385,10 +405,13 @@ def trigger_initial_call(transporter_id: str):
     if not poc or not poc.get("phone"):
         raise ValueError("No active POC phone available")
 
-    transporter["totalCallAttempts"] = transporter.get("totalCallAttempts", 0) + 1
-    transporter["callAttemptsOnCurrentPoc"] = transporter.get("callAttemptsOnCurrentPoc", 0) + 1
+    transporter["totalCallAttempts"] = _safe_int(transporter.get("totalCallAttempts"), 0) + 1
+    transporter["callAttemptsOnCurrentPoc"] = _safe_int(transporter.get("callAttemptsOnCurrentPoc"), 0) + 1
+    transporter["activePocIndex"] = _safe_int(transporter.get("activePocIndex"), 0)
+    # Start a fresh no-answer retry sequence for this newly triggered call.
+    transporter["retryAttemptCount"] = 0
     transporter["lastCallAt"] = _now_iso()
-    transporter["nextCallDueAt"] = _add_minutes(settings.retry_interval_minutes)
+    transporter["nextCallDueAt"] = None
     transporter["updatedAt"] = _now_iso()
     save_transporter(transporter)
 
@@ -408,12 +431,17 @@ def mark_call_no_answer(transporter_id: str):
         return None
 
     contacts = _contact_candidates(transporter)
+    active_idx = _safe_int(transporter.get("activePocIndex"), 0)
+    retry_count = _safe_int(transporter.get("retryAttemptCount"), 0) + 1
+    transporter["activePocIndex"] = active_idx
+    transporter["retryAttemptCount"] = retry_count
 
-    if transporter.get("callAttemptsOnCurrentPoc", 0) < settings.max_call_attempts:
+    if retry_count < settings.max_call_attempts:
         transporter["nextCallDueAt"] = _add_minutes(settings.retry_interval_minutes)
-    elif transporter.get("activePocIndex", 0) + 1 < len(contacts):
-        transporter["activePocIndex"] = transporter.get("activePocIndex", 0) + 1
+    elif active_idx + 1 < len(contacts):
+        transporter["activePocIndex"] = active_idx + 1
         transporter["callAttemptsOnCurrentPoc"] = 0
+        transporter["retryAttemptCount"] = 0
         transporter["nextCallDueAt"] = _add_minutes(settings.retry_interval_minutes)
     else:
         transporter["nextCallDueAt"] = None
@@ -421,6 +449,68 @@ def mark_call_no_answer(transporter_id: str):
     transporter["updatedAt"] = _now_iso()
     save_transporter(transporter)
     return serialize(transporter)
+
+
+def mark_call_answered(transporter_id: str):
+    transporter = get_transporter(transporter_id)
+    if not transporter:
+        return None
+
+    transporter["nextCallDueAt"] = None
+    transporter["retryAttemptCount"] = 0
+    transporter["updatedAt"] = _now_iso()
+    save_transporter(transporter)
+    return serialize(transporter)
+
+
+def trigger_due_retry_calls(limit: int = 20):
+    now = datetime.now(timezone.utc)
+    docs = list(
+        _collection().find({"nextCallDueAt": {"$ne": None}}).sort([
+            ("nextCallDueAt", 1),
+            ("updatedAt", 1),
+        ]).limit(limit)
+    )
+
+    triggered = 0
+    for transporter in docs:
+        due_at = _parse_iso_datetime(transporter.get("nextCallDueAt"))
+        if not due_at or due_at > now:
+            continue
+
+        poc = get_current_poc(transporter)
+        if not poc or not poc.get("phone"):
+            transporter["nextCallDueAt"] = None
+            transporter["updatedAt"] = _now_iso()
+            save_transporter(transporter)
+            continue
+
+        transporter["totalCallAttempts"] = transporter.get("totalCallAttempts", 0) + 1
+        transporter["callAttemptsOnCurrentPoc"] = transporter.get("callAttemptsOnCurrentPoc", 0) + 1
+        transporter["lastCallAt"] = _now_iso()
+        # Clear immediately to avoid duplicate retries while Twilio callback is in-flight.
+        transporter["nextCallDueAt"] = None
+        transporter["updatedAt"] = _now_iso()
+        save_transporter(transporter)
+
+        call = make_voice_call(
+            to=poc["phone"],
+            transporter_id=_business_id(transporter),
+            poc_index=transporter.get("activePocIndex", 0),
+            stage=transporter.get("workflowStage", "initial_contact"),
+        )
+        sid = getattr(call, "sid", None) if not isinstance(call, dict) else call.get("sid")
+
+        log_interaction(transporter, {
+            "channel": "call",
+            "eventType": "scheduled_retry_call",
+            "to": poc.get("phone"),
+            "callSid": sid,
+            "meta": {"trigger": "auto_retry"},
+        })
+        triggered += 1
+
+    return triggered
 
 
 def set_language(transporter_id: str, language: str, answered_phone: str | None = None):
@@ -537,6 +627,12 @@ def send_last_day_reminder(transporter_id: str):
     transporter = get_transporter(transporter_id)
     if not transporter or transporter.get("ratecardSubmitted") or transporter.get("interested") != "yes":
         return None
+
+    transporter["activePocIndex"] = _safe_int(transporter.get("activePocIndex"), 0)
+    transporter["retryAttemptCount"] = 0
+    transporter["nextCallDueAt"] = None
+    transporter["updatedAt"] = _now_iso()
+    save_transporter(transporter)
 
     last_phone = transporter.get("lastAnsweredPocPhone")
     answered = _find_contact_by_phone(transporter, last_phone)
