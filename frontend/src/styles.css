@@ -256,7 +256,7 @@ td {
     display: grid;
     grid-template-columns:
         minmax(220px, 330px) minmax(180px, 220px) minmax(260px, 1fr)
-        42px 118px;
+        42px minmax(170px, 220px);
     gap: 12px;
     align-items: center;
     margin-bottom: 20px;

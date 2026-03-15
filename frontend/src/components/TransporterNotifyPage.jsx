@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as XLSX from "xlsx";
 import { api } from "../api";
 
 const navItems = [
@@ -47,10 +48,149 @@ export default function TransporterNotifyPage() {
         "Type at least 2 characters to search transporters from DB.",
     );
     const [apiLoading, setApiLoading] = useState(false);
+    const [uploadingLsps, setUploadingLsps] = useState(false);
     const [deadlineText, setDeadlineText] = useState("Deadline unavailable");
     const [deadlineAt, setDeadlineAt] = useState(null);
     const [finalReminding, setFinalReminding] = useState(false);
     const debounceTimer = useRef(null);
+    const uploadInputRef = useRef(null);
+
+    const getNameColumnKey = (rows) => {
+        const headerPriority = [
+            "transporter",
+            "transporter name",
+            "lsp",
+            "lsp name",
+            "vendor",
+            "vendor name",
+            "name",
+        ];
+
+        const keyScore = new Map();
+        rows.slice(0, 10).forEach((row) => {
+            Object.keys(row || {}).forEach((rawKey) => {
+                const key = String(rawKey || "").trim();
+                if (!key) return;
+                const normalized = key.toLowerCase();
+
+                let score = 0;
+                if (/transporter/.test(normalized)) score += 6;
+                if (/lsp/.test(normalized)) score += 5;
+                if (/vendor/.test(normalized)) score += 4;
+                if (/name/.test(normalized)) score += 2;
+
+                const priorityIndex = headerPriority.findIndex(
+                    (token) => normalized === token,
+                );
+                if (priorityIndex >= 0) {
+                    score += 10 - priorityIndex;
+                }
+
+                if (score > 0) {
+                    keyScore.set(key, Math.max(score, keyScore.get(key) || 0));
+                }
+            });
+        });
+
+        const ranked = [...keyScore.entries()].sort((a, b) => b[1] - a[1]);
+        return ranked.length ? ranked[0][0] : null;
+    };
+
+    const handleUploadAndFetch = async (event) => {
+        const file = event.target.files?.[0];
+        if (!file) return;
+
+        setUploadingLsps(true);
+        setApiLoading(true);
+        setStatusText("Reading file and matching transporter names from DB...");
+
+        try {
+            const bytes = await file.arrayBuffer();
+            const workbook = XLSX.read(bytes, { type: "array" });
+            const firstSheetName = workbook.SheetNames[0];
+
+            if (!firstSheetName) {
+                setStatusText("No worksheet found in uploaded file.");
+                return;
+            }
+
+            const rows = XLSX.utils.sheet_to_json(
+                workbook.Sheets[firstSheetName],
+                {
+                    defval: "",
+                },
+            );
+
+            if (!rows.length) {
+                setStatusText("Uploaded file has no rows to process.");
+                return;
+            }
+
+            const nameColumnKey = getNameColumnKey(rows);
+            if (!nameColumnKey) {
+                setStatusText(
+                    "No transporter-like column found. Use a column like Transporter, LSP Name, Vendor Name, or Name.",
+                );
+                return;
+            }
+
+            const names = [
+                ...new Set(
+                    rows
+                        .map((row) => String(row[nameColumnKey] || "").trim())
+                        .filter((name) => name.length >= 2),
+                ),
+            ];
+
+            if (!names.length) {
+                setStatusText(
+                    `No valid transporter names found in column \"${nameColumnKey}\".`,
+                );
+                return;
+            }
+
+            const responses = await Promise.allSettled(
+                names.map((name) =>
+                    api.get("/admin/transporters", {
+                        params: { search: name },
+                    }),
+                ),
+            );
+
+            const merged = [];
+            const seen = new Set();
+            responses.forEach((result) => {
+                if (result.status !== "fulfilled") return;
+                (result.value?.data || []).forEach((item) => {
+                    const id =
+                        item.transporter_id || item.transporterCode || item.id;
+                    const idKey = String(id || "").trim();
+                    if (!idKey || seen.has(idKey)) return;
+                    seen.add(idKey);
+                    merged.push(item);
+                });
+            });
+
+            setTransporters(merged);
+            setSearch("");
+            setCheckedIds([]);
+            setStatusText(
+                merged.length
+                    ? `Loaded ${merged.length} transporters from ${names.length} uploaded names (column: ${nameColumnKey}).`
+                    : `No transporters matched in DB from ${names.length} uploaded names (column: ${nameColumnKey}).`,
+            );
+        } catch {
+            setStatusText(
+                "Unable to process the uploaded file. Please upload CSV, XLS, or XLSX.",
+            );
+        } finally {
+            setUploadingLsps(false);
+            setApiLoading(false);
+            if (event.target) {
+                event.target.value = "";
+            }
+        }
+    };
 
     const fetchTransporters = useCallback(async (query = "") => {
         const trimmed = query.trim();
@@ -467,10 +607,20 @@ export default function TransporterNotifyPage() {
                         <button
                             type="button"
                             className="fetch-action"
-                            onClick={() => fetchTransporters(search)}
+                            onClick={() => uploadInputRef.current?.click()}
+                            disabled={uploadingLsps}
                         >
-                            Fetch All LSPs
+                            {uploadingLsps
+                                ? "Uploading..."
+                                : "Upload and Fetch LSPs"}
                         </button>
+                        <input
+                            ref={uploadInputRef}
+                            type="file"
+                            accept=".csv,.xls,.xlsx"
+                            onChange={handleUploadAndFetch}
+                            style={{ display: "none" }}
+                        />
                     </div>
 
                     <div className="shortlist-card">
